@@ -276,7 +276,7 @@
     <string name="power_on">Включить</string>
     <string name="restart_laptop">Перезагрузить</string>
     <string name="wake_settings">Настройки Wake-on-LAN</string>
-    <string name="restart_setup">Для перезагрузки подключите телефон по QR-коду из раздела Mobile APP в Control Center. Выберите полный доступ и разрешите управление питанием с телефона.</string>
+    <string name="restart_setup">Для перезагрузки и выключения подключите телефон по QR-коду из раздела Mobile APP в Control Center. Выберите полный доступ и разрешите управление питанием с телефона.</string>
     <string name="wake_instructions">Включите Wake-on-LAN на ноутбуке и введите MAC-адрес его Ethernet-адаптера. Телефон и ноутбук должны быть в одной локальной сети.</string>
     <string name="wake_mac">MAC-адрес (например, 02:11:22:33:44:55)</string>
     <string name="wake_invalid_mac">Введите корректный MAC-адрес сетевого адаптера.</string>
@@ -299,4 +299,10 @@
     <string name="app_installed_version">Установленная версия: %1$s</string>
     <string name="app_update_available">Доступно обновление %1$s · Открыть GitHub</string>
     <string name="app_update_no_browser">Не удалось открыть страницу релиза. Откройте GitHub в браузере.</string>
+    <string name="shutdown_laptop">Выключить</string>
+    <string name="confirm_shutdown">Выключить ноутбук?</string>
+    <string name="shutdown_confirm_detail">Операционная система завершит работу, и связь прервётся. Перед продолжением сохраните открытые документы.</string>
+    <string name="shutdown_sent">Запрос на выключение принят.</string>
+    <string name="shutdown_not_accepted">Control Center не подтвердил запрос на выключение.</string>
+    <string name="shutting_down">Завершение работы…</string>
 </resources>

@@ -46,6 +46,21 @@ import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
 public final class MainActivity extends ComponentActivity {
+    private enum PowerAction {
+        WAKE(R.string.power_on, R.string.confirm_power_on, R.string.wake_confirm_detail, R.string.wake_sent),
+        RESTART(R.string.restart_laptop, R.string.confirm_restart, R.string.restart_confirm_detail, R.string.restart_sent),
+        SHUTDOWN(R.string.shutdown_laptop, R.string.confirm_shutdown, R.string.shutdown_confirm_detail, R.string.shutdown_sent);
+
+        final int label, title, detail, accepted;
+
+        PowerAction(int label, int title, int detail, int accepted) {
+            this.label = label;
+            this.title = title;
+            this.detail = detail;
+            this.accepted = accepted;
+        }
+    }
+
     interface Reply { void show(JSONObject response); }
     static final int BACK = Color.rgb(17, 24, 32), PANEL = Color.rgb(24, 37, 46),
             LINE = Color.rgb(48, 68, 81), TEXT = Color.rgb(236, 244, 246),
@@ -114,10 +129,10 @@ public final class MainActivity extends ComponentActivity {
         });
         setContentView(root);
         LinearLayout header = row();
-        header.setPadding(dp(20), dp(8), dp(12), dp(8));
+        header.setPadding(dp(20), dp(4), dp(12), dp(4));
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleBox = column();
-        titleBox.addView(label(getString(R.string.app_name), 24, TEXT, true));
+        titleBox.addView(label(getString(R.string.app_name), 22, TEXT, true));
         subtitle = label("Open Uniwill CC", 13, MUTED, false);
         titleBox.addView(subtitle);
         header.addView(titleBox, new LinearLayout.LayoutParams(0, -2, 1));
@@ -127,21 +142,8 @@ public final class MainActivity extends ComponentActivity {
         languageButton.setContentDescription(getString(R.string.language));
         header.addView(languageButton);
         root.addView(header);
-        LinearLayout statusRow = row();
-        statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(dp(20), 0, dp(14), 0);
-        statusView = label("", 13, ACCENT, true);
-        statusView.setPadding(0, 0, dp(8), 0);
-        statusRow.addView(statusView, weighted());
-        statusRow.addView(button(getString(R.string.app_settings), false, this::appSettingsDialog));
-        root.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
-        updateButton = button("", true, this::openAppRelease);
-        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(-1, -2);
-        updateParams.setMargins(dp(16), 0, dp(16), dp(4));
-        root.addView(updateButton, updateParams);
-        renderAppUpdate();
         tabs = row();
-        tabs.setPadding(dp(14), 0, dp(14), dp(8));
+        tabs.setPadding(dp(14), 0, dp(14), dp(4));
         root.addView(tabs);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -218,6 +220,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void renderAppUpdate() {
+        if (updateButton == null) return;
         String tag = appUpdates.availableTag();
         updateButton.setVisibility(tag.isEmpty() ? View.GONE : View.VISIBLE);
         if (!tag.isEmpty()) updateButton.setText(getString(R.string.app_update_available, tag));
@@ -575,7 +578,7 @@ public final class MainActivity extends ComponentActivity {
         return getString(R.string.control_center_unavailable);
     }
 
-    private boolean canRestartLaptop() {
+    private boolean canControlSystemPower() {
         return canWrite() && connection != null && LaptopApi.https(connection.address)
                 && state.optBoolean("mobile_system_power");
     }
@@ -585,12 +588,11 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout buttons = row();
         box.addView(buttons);
         String mac = store.wakeMac();
-        Button wake = button(getString(R.string.power_on), false, () -> confirmPower(false));
-        wake.setEnabled(!pending && !mac.isEmpty());
-        buttons.addView(wake, weighted());
-        Button restart = button(getString(R.string.restart_laptop), false, () -> confirmPower(true));
-        restart.setEnabled(canRestartLaptop());
-        buttons.addView(restart, weighted());
+        for (PowerAction action : PowerAction.values()) {
+            Button control = button(getString(action.label), false, () -> confirmPower(action));
+            control.setEnabled(action == PowerAction.WAKE ? !pending && !mac.isEmpty() : canControlSystemPower());
+            buttons.addView(control, weighted());
+        }
 
         Button configure = button(getString(R.string.wake_settings), false, this::wakeSettings);
         configure.setEnabled(!pending);
@@ -615,7 +617,6 @@ public final class MainActivity extends ComponentActivity {
                 String text = input.getText().toString().trim();
                 store.saveWakeMac(text.isEmpty() ? "" : WakeOnLan.normalizeMac(text));
                 dialog.dismiss();
-                renderedSignature = null;
                 render();
             } catch (IllegalArgumentException error) {
                 input.setError(getString(R.string.wake_invalid_mac));
@@ -624,12 +625,11 @@ public final class MainActivity extends ComponentActivity {
         dialog.show();
     }
 
-    private void confirmPower(boolean restart) {
+    private void confirmPower(PowerAction action) {
         if (powerDialog != null || pending || connection == null
-                || (restart ? !canRestartLaptop() : store.wakeMac().isEmpty())) return;
+                || (action == PowerAction.WAKE ? store.wakeMac().isEmpty() : !canControlSystemPower())) return;
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(restart ? R.string.confirm_restart : R.string.confirm_power_on)
-                .setMessage(restart ? R.string.restart_confirm_detail : R.string.wake_confirm_detail)
+                .setTitle(action.title).setMessage(action.detail)
                 .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.confirm, null).create();
         powerDialog = dialog;
         dialog.setOnShowListener(ignored -> {
@@ -654,19 +654,20 @@ public final class MainActivity extends ComponentActivity {
             confirm.setOnClickListener(view -> {
                 if (SystemClock.elapsedRealtime() < deadline || !foreground) return;
                 dialog.dismiss();
-                runPowerAction(restart);
+                runPowerAction(action);
             });
             timer.start();
         });
         dialog.show();
     }
 
-    private void runPowerAction(boolean restart) {
-        if (!foreground || pending || connection == null || (restart && !canRestartLaptop())) return;
+    private void runPowerAction(PowerAction action) {
+        boolean systemPower = action != PowerAction.WAKE;
+        if (!foreground || pending || connection == null || (systemPower && !canControlSystemPower())) return;
         LaptopApi client = api;
         String address = connection.address;
         String mac = store.wakeMac();
-        if (!restart && mac.isEmpty()) return;
+        if (!systemPower && mac.isEmpty()) return;
         pending = true;
         schedule(0);
         actionStatus = getString(R.string.running_command);
@@ -674,8 +675,11 @@ public final class MainActivity extends ComponentActivity {
         worker.execute(() -> {
             Exception failure = null;
             try {
-                if (restart) client.restartLaptop();
-                else WakeOnLan.send(this, address, mac);
+                switch (action) {
+                    case WAKE: WakeOnLan.send(this, address, mac); break;
+                    case RESTART: client.restartLaptop(); break;
+                    case SHUTDOWN: client.shutdownLaptop(); break;
+                }
             } catch (Exception error) {
                 failure = error;
             }
@@ -683,15 +687,14 @@ public final class MainActivity extends ComponentActivity {
             main.post(() -> {
                 if (destroyed || client != api) return;
                 pending = false;
-                if (result == null && restart) {
+                if (result == null && systemPower) {
                     online = false;
-                    status = getString(R.string.restarting);
+                    status = getString(action == PowerAction.RESTART ? R.string.restarting : R.string.shutting_down);
                     nextState = 0;
                 }
-                actionStatus = result == null ? getString(restart ? R.string.restart_sent : R.string.wake_sent)
-                        : explain(result);
+                actionStatus = result == null ? getString(action.accepted) : explain(result);
                 render();
-                schedule(result == null && restart ? 4000 : 0);
+                schedule(result == null && systemPower ? 4000 : 0);
             });
         });
     }
@@ -705,16 +708,12 @@ public final class MainActivity extends ComponentActivity {
         JSONObject platform = obj(state, "platform");
         String device = platform.optString("display_name", platform.optString("project_name", "Open Uniwill CC"));
         subtitle.setText(device);
-        statusView.setTextColor(online ? ACCENT : AMBER);
         languageButton.setEnabled(!pending);
-        statusView.setText(online ? (sample.isNull("ac")
-                ? getString(R.string.online) : sample.optBoolean("ac") ? getString(R.string.online_ac) : getString(R.string.online_battery))
-                : status.isEmpty() ? api == null ? getString(R.string.connection_not_configured) : getString(R.string.connecting) : status);
         actionView.setText(actionStatus);
         actionView.setVisibility(actionStatus.isEmpty() ? View.GONE : View.VISIBLE);
         String signature = tab + "|" + (api != null) + "|" + online + "|" + pending
                 + "|" + state.optBoolean("mobile_system_power")
-                + "|" + (tab == 0 ? profileSignature() + "|" + DeviceControls.coolingSignature(state)
+                + "|" + (tab == 0 ? profileSignature() + "|" + DeviceControls.coolingSignature(state) + "|" + store.wakeMac()
                 : tab == 2 ? DeviceControls.signature(state) : "");
         if (!signature.equals(renderedSignature)) {
             boolean tabChanged = renderedSignature == null || !renderedSignature.startsWith(tab + "|");
@@ -730,7 +729,16 @@ public final class MainActivity extends ComponentActivity {
                 tabs.addView(item, weighted());
             }
             content.removeAllViews();
-            if (tab == 0 && connection != null) powerControls();
+            statusView = null;
+            updateButton = null;
+            if (tab == 0) {
+                statusView = label("", 13, ACCENT, true);
+                statusView.setPadding(dp(4), 0, dp(4), dp(8));
+                content.addView(statusView, new LinearLayout.LayoutParams(-1, -2));
+                updateButton = button("", true, this::openAppRelease);
+                content.addView(updateButton, new LinearLayout.LayoutParams(-1, -2));
+                renderAppUpdate();
+            }
             if (api == null || state.length() == 0) {
                 LinearLayout box = card(getString(R.string.your_laptop));
                 box.addView(label(getString(R.string.welcome_connection),
@@ -743,9 +751,20 @@ public final class MainActivity extends ComponentActivity {
             } else {
                 new DeviceControls(this, state).render();
             }
+            if (tab == 0) {
+                if (connection != null) powerControls();
+                content.addView(button(getString(R.string.app_settings), false, this::appSettingsDialog),
+                        new LinearLayout.LayoutParams(-1, -2));
+            }
             scroll.post(() -> scroll.scrollTo(0, position));
         }
-        if (tab == 0) updateReadings();
+        if (tab == 0) {
+            statusView.setTextColor(online ? ACCENT : AMBER);
+            statusView.setText(online ? (sample.isNull("ac")
+                    ? getString(R.string.online) : sample.optBoolean("ac") ? getString(R.string.online_ac) : getString(R.string.online_battery))
+                    : status.isEmpty() ? api == null ? getString(R.string.connection_not_configured) : getString(R.string.connecting) : status);
+            updateReadings();
+        }
     }
 
     private String profileSignature() {

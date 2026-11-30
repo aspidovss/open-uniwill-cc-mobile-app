@@ -181,9 +181,17 @@ final class LaptopApi {
     JSONObject command(String path, JSONObject body) throws Exception { return (JSONObject) request("/api/" + path, body); }
 
     void restartLaptop() throws Exception {
+        requestSystemPower("reboot", R.string.restart_not_accepted);
+    }
+
+    void shutdownLaptop() throws Exception {
+        requestSystemPower("shutdown", R.string.shutdown_not_accepted);
+    }
+
+    private void requestSystemPower(String action, int failureMessage) throws Exception {
         if (!https(config.address)) throw new Problem(R.string.restart_setup);
-        JSONObject reply = command("system/power", new JSONObject().put("action", "reboot").put("confirmed", true));
-        if (!reply.optBoolean("accepted")) throw new Problem(R.string.restart_not_accepted);
+        JSONObject reply = command("system/power", new JSONObject().put("action", action).put("confirmed", true));
+        if (!reply.optBoolean("accepted")) throw new Problem(failureMessage);
     }
 
     private static byte[] digest(java.security.cert.Certificate certificate) throws java.security.GeneralSecurityException {

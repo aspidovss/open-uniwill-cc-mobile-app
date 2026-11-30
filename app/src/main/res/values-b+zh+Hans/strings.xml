@@ -276,7 +276,7 @@
     <string name="power_on">开机</string>
     <string name="restart_laptop">重启</string>
     <string name="wake_settings">网络唤醒设置</string>
-    <string name="restart_setup">要启用重启，请扫描笔记本 Control Center 中 Mobile APP 的配对二维码，选择完全访问并允许手机控制电源。</string>
+    <string name="restart_setup">要启用重启和关机，请扫描笔记本 Control Center 中 Mobile APP 的配对二维码，选择完全访问并允许手机控制电源。</string>
     <string name="wake_instructions">请在笔记本上启用网络唤醒，并输入其以太网适配器的 MAC 地址。手机和笔记本必须在同一局域网内。</string>
     <string name="wake_mac">MAC 地址（例：02:11:22:33:44:55）</string>
     <string name="wake_invalid_mac">请输入有效的网卡 MAC 地址。</string>
@@ -299,4 +299,10 @@
     <string name="app_installed_version">已安装版本：%1$s</string>
     <string name="app_update_available">有可用更新 %1$s · 打开 GitHub</string>
     <string name="app_update_no_browser">无法打开发行页面。请在浏览器中打开 GitHub。</string>
+    <string name="shutdown_laptop">关机</string>
+    <string name="confirm_shutdown">关闭笔记本？</string>
+    <string name="shutdown_confirm_detail">操作系统将关机并断开连接。请先保存未完成的工作。</string>
+    <string name="shutdown_sent">关机请求已接受。</string>
+    <string name="shutdown_not_accepted">Control Center 未确认关机请求。</string>
+    <string name="shutting_down">正在关机…</string>
 </resources>

@@ -279,7 +279,7 @@
     <string name="power_on">Power on</string>
     <string name="restart_laptop">Restart</string>
     <string name="wake_settings">Wake-on-LAN settings</string>
-    <string name="restart_setup">To enable restart, pair using the Mobile APP QR in Control Center on your laptop. Select Full access and enable phone power control.</string>
+    <string name="restart_setup">To enable restart and shutdown, pair using the Mobile APP QR in Control Center on your laptop. Select Full access and enable phone power control.</string>
     <string name="wake_instructions">Enable Wake-on-LAN on the laptop, and enter the Ethernet adapter’s MAC address. The laptop and phone must be on the same local network.</string>
     <string name="wake_mac">MAC address (e.g. 02:11:22:33:44:55)</string>
     <string name="wake_invalid_mac">Enter a valid network adapter MAC address.</string>
@@ -302,4 +302,10 @@
     <string name="app_installed_version">Installed version: %1$s</string>
     <string name="app_update_available">Update %1$s available · Open GitHub</string>
     <string name="app_update_no_browser">Could not open the release page. Open GitHub in a browser.</string>
+    <string name="shutdown_laptop">Shutdown</string>
+    <string name="confirm_shutdown">Shut down the laptop?</string>
+    <string name="shutdown_confirm_detail">The operating system will shut down and the connection will close. Save open work before continuing.</string>
+    <string name="shutdown_sent">Shutdown request accepted.</string>
+    <string name="shutdown_not_accepted">Control Center did not confirm the shutdown request.</string>
+    <string name="shutting_down">Shutting down…</string>
 </resources>
