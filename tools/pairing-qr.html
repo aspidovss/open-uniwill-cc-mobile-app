@@ -38,6 +38,9 @@
     <label id="fingerprint-row">Certificate fingerprint (optional)
       <input id="fingerprint" placeholder="SHA-256 from Control Center" maxlength="128">
     </label>
+    <label>Wake-on-LAN MAC address (optional)
+      <input id="mac" placeholder="02:11:22:33:44:55" maxlength="17" spellcheck="false">
+    </label>
     <button>Generate pairing QR</button>
   </form>
   <p id="status" role="status"></p>
@@ -62,6 +65,7 @@
     const protocol = get("protocol").value;
     const token = get("token").value.trim();
     const fingerprint = protocol === "https" ? get("fingerprint").value.replace(/[\s:]/g, "").toUpperCase() : "";
+    const macInput = get("mac").value.trim();
     if (ip.length !== 4 || ip.some(part => !/^[0-9]{1,3}$/.test(part) || Number(part) > 255)) {
       status.textContent = "Enter a valid IPv4 address.";
       return;
@@ -74,10 +78,25 @@
       status.textContent = "The SHA-256 fingerprint must contain 64 hexadecimal digits.";
       return;
     }
-    const address = protocol + "://" + ip.map(Number).join(".") + ":" + get("port").valueAsNumber;
+    const settings = {
+      type: "open-uniwill-cc",
+      version: 1,
+      address: protocol + "://" + ip.map(Number).join(".") + ":" + get("port").valueAsNumber,
+      token,
+      fingerprint
+    };
+    if (macInput) {
+      const digits = macInput.replace(/[:-]/g, "").toUpperCase();
+      const validFormat = /^(?:[0-9a-f]{12}|[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})$/i;
+      if (!validFormat.test(macInput) || digits === "000000000000" || (parseInt(digits.slice(0, 2), 16) & 1) !== 0) {
+        status.textContent = "Enter a valid network adapter MAC address.";
+        return;
+      }
+      settings.mac = digits.match(/../g).join(":");
+    }
     try {
       const code = qrcode(0, "M");
-      code.addData(JSON.stringify({type: "open-uniwill-cc", version: 1, address, token, fingerprint}));
+      code.addData(JSON.stringify(settings));
       code.make();
       const scale = 6;
       const modules = code.getModuleCount();

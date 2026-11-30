@@ -31,15 +31,30 @@ final class ConnectionStore {
                 new String(clear, StandardCharsets.UTF_8), preferences.getString("fingerprint", ""));
     }
 
-    void save(LaptopApi.Connection config) throws Exception {
+    void save(LaptopApi.Connection config, String pairedMac) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         byte[] encrypted = cipher.doFinal(config.token.getBytes(StandardCharsets.UTF_8));
-        if (!preferences.edit().putString("address", config.address).putString("fingerprint", config.fingerprint)
+        SharedPreferences.Editor editor = preferences.edit();
+        if (!pairedMac.isEmpty()) {
+            editor.putString("wake_mac", pairedMac);
+        } else if (!config.address.equals(preferences.getString("address", ""))
+                || !config.fingerprint.equals(preferences.getString("fingerprint", ""))) {
+            editor.remove("wake_mac");
+        }
+        if (!editor.putString("address", config.address).putString("fingerprint", config.fingerprint)
                 .putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
                 .putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit()) {
-            throw new java.io.IOException("Could not save the connection.");
+            throw new LaptopApi.Problem(R.string.save_connection_failed);
         }
+    }
+
+    String wakeMac() {
+        return preferences.getString("wake_mac", "");
+    }
+
+    void saveWakeMac(String mac) {
+        preferences.edit().putString("wake_mac", mac).apply();
     }
 
     void clear() {

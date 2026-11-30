@@ -16,7 +16,7 @@ final class HistoryChart extends View {
 
     HistoryChart(Context context) {
         super(context);
-        setContentDescription("CPU and GPU temperature chart");
+        setContentDescription(getContext().getString(R.string.chart_description));
     }
 
     boolean update(JSONArray points, long seconds) {
@@ -49,9 +49,9 @@ final class HistoryChart extends View {
             canvas.drawText(temp + "°", 2 * size, y + 3 * size, paint);
         }
         if (seconds == 0) return;
-        String label = seconds >= 3600 ? "−" + seconds / 3600 + " hr" : "−" + seconds / 60 + " min";
+        String label = "−" + MainActivity.timeRange(getContext(), (int) seconds);
         canvas.drawText(label, left, getHeight() - 4 * size, paint);
-        String now = "Now";
+        String now = getContext().getString(R.string.chart_now);
         canvas.drawText(now, right - paint.measureText(now), getHeight() - 4 * size, paint);
         canvas.save();
         canvas.clipRect(left, top, right + size, bottom + size);

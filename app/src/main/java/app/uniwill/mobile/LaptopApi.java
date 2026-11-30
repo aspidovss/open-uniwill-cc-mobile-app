@@ -27,12 +27,30 @@ import javax.net.ssl.X509TrustManager;
 final class LaptopApi {
     static final int DEFAULT_PORT = 47322;
 
-    static final class AccessException extends IOException {
+    static class Problem extends IOException {
+        final int messageResource;
+        final Object[] arguments;
+
+        Problem(int messageResource, Object... arguments) {
+            this.messageResource = messageResource;
+            this.arguments = arguments;
+        }
+    }
+
+    static final class AccessException extends Problem {
         final int status;
 
-        AccessException(int status, String message) {
-            super(message);
+        AccessException(int status, int messageResource) {
+            super(messageResource);
             this.status = status;
+        }
+    }
+
+    static final class InvalidSettings extends IllegalArgumentException {
+        final int messageResource;
+
+        InvalidSettings(int messageResource) {
+            this.messageResource = messageResource;
         }
     }
 
@@ -44,10 +62,10 @@ final class LaptopApi {
             this.token = token.trim();
             this.fingerprint = normalizeFingerprint(fingerprint);
             if (!this.token.matches("uwx_[A-Za-z0-9_-]+")) {
-                throw new IllegalArgumentException("Enter the Control Center external API key (uwx_…).");
+                throw new InvalidSettings(R.string.invalid_key);
             }
             if (https(this.address) && this.fingerprint.isEmpty()) {
-                throw new IllegalArgumentException("Trust the laptop certificate before connecting.");
+                throw new InvalidSettings(R.string.trust_before_connecting);
             }
         }
     }
@@ -56,10 +74,10 @@ final class LaptopApi {
 
     static String fromIp(String ip, boolean https) {
         String[] parts = ip.trim().split("\\.", -1);
-        if (parts.length != 4) throw new IllegalArgumentException("Enter an IPv4 address, for example 192.168.1.5.");
+        if (parts.length != 4) throw new InvalidSettings(R.string.invalid_ipv4);
         for (int i = 0; i < parts.length; i++) {
             if (!parts[i].matches("[0-9]{1,3}") || Integer.parseInt(parts[i]) > 255) {
-                throw new IllegalArgumentException("Enter an IPv4 address, for example 192.168.1.5.");
+                throw new InvalidSettings(R.string.invalid_ipv4);
             }
             parts[i] = Integer.toString(Integer.parseInt(parts[i]));
         }
@@ -82,14 +100,14 @@ final class LaptopApi {
             return new URI(scheme.toLowerCase(java.util.Locale.ROOT), null, uri.getHost().toLowerCase(java.util.Locale.ROOT),
                     port, null, null, null).toString();
         } catch (IllegalArgumentException | java.net.URISyntaxException error) {
-            throw new IllegalArgumentException("Invalid Control Center address.");
+            throw new InvalidSettings(R.string.invalid_address);
         }
     }
 
     static String normalizeFingerprint(String fingerprint) {
         String value = fingerprint.trim().replaceAll("[:\\s]", "").toUpperCase(java.util.Locale.ROOT);
         if (!value.isEmpty() && !value.matches("[A-F0-9]{64}")) {
-            throw new IllegalArgumentException("Invalid SHA-256 fingerprint.");
+            throw new InvalidSettings(R.string.invalid_fingerprint);
         }
         return value;
     }
@@ -153,7 +171,7 @@ final class LaptopApi {
     JSONObject state() throws Exception {
         JSONObject state = (JSONObject) request("/api/state", null);
         if (state.getJSONObject("api").getInt("version") != 1) {
-            throw new IOException("This Control Center API version is unsupported.");
+            throw new Problem(R.string.unsupported_api);
         }
         return state;
     }
@@ -161,6 +179,12 @@ final class LaptopApi {
     JSONObject monitor() throws Exception { return (JSONObject) request("/api/monitor", null); }
     JSONArray history(int seconds) throws Exception { return (JSONArray) request("/api/history?range=" + seconds, null); }
     JSONObject command(String path, JSONObject body) throws Exception { return (JSONObject) request("/api/" + path, body); }
+
+    void restartLaptop() throws Exception {
+        if (!https(config.address)) throw new Problem(R.string.restart_setup);
+        JSONObject reply = command("system/power", new JSONObject().put("action", "reboot").put("confirmed", true));
+        if (!reply.optBoolean("accepted")) throw new Problem(R.string.restart_not_accepted);
+    }
 
     private static byte[] digest(java.security.cert.Certificate certificate) throws java.security.GeneralSecurityException {
         return MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
@@ -204,19 +228,19 @@ final class LaptopApi {
                 try (OutputStream out = connection.getOutputStream()) { out.write(json); }
             }
             int status = connection.getResponseCode();
-            if (status == 401) throw new AccessException(status, "The API key was rejected.");
+            if (status == 401) throw new AccessException(status, R.string.key_rejected);
             if (status == 403) throw new AccessException(status, body == null
-                    ? "Access denied. Check the phone's IP address in the Control Center allowlist."
-                    : "Command denied. Check that the API key has full access.");
-            if (status == 429) throw new AccessException(status, "Too many attempts. Wait five minutes and try again.");
+                    ? R.string.access_denied : "/api/system/power".equals(path) ? R.string.restart_setup : R.string.command_denied);
+            if (status == 429) throw new AccessException(status, R.string.too_many_attempts);
             boolean success = status >= 200 && status < 300;
             String response = read(success ? connection.getInputStream() : connection.getErrorStream());
             if (!success) {
                 String detail = "";
                 try { detail = new JSONObject(response).optString("error"); }
                 catch (org.json.JSONException ignored) { }
-                if ("busy".equals(detail)) throw new IOException("Control Center is busy. Try again when it finishes.");
-                throw new IOException(detail.isEmpty() ? "API error (" + status + ")" : detail);
+                if ("busy".equals(detail)) throw new Problem(R.string.api_busy);
+                if (detail.isEmpty()) throw new Problem(R.string.api_error, status);
+                throw new Problem(R.string.api_error_detail, status, detail);
             }
             return new JSONTokener(response).nextValue();
         } finally {
@@ -230,7 +254,7 @@ final class LaptopApi {
             byte[] buffer = new byte[8192];
             int length;
             while ((length = in.read(buffer)) != -1) {
-                if (out.size() + length > 8 * 1024 * 1024) throw new IOException("The API response is too large.");
+                if (out.size() + length > 8 * 1024 * 1024) throw new Problem(R.string.response_too_large);
                 out.write(buffer, 0, length);
             }
             return new String(out.toByteArray(), StandardCharsets.UTF_8);

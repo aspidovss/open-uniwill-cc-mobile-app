@@ -1,13 +1,19 @@
 package app.uniwill.mobile;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.CountDownTimer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -24,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -44,14 +51,14 @@ public final class MainActivity extends ComponentActivity {
             LINE = Color.rgb(48, 68, 81), TEXT = Color.rgb(236, 244, 246),
             MUTED = Color.rgb(166, 188, 201), ACCENT = Color.rgb(120, 225, 192),
             AMBER = Color.rgb(255, 193, 121);
-    static final Locale EN = Locale.ENGLISH;
     private static final String[] MODE_KEYS = {"office", "gaming", "turbo", "custom"};
-    private static final String[] MODE_NAMES = {"Office", "Gaming", "Turbo", "Custom"};
+    private static final int[] MODE_NAMES = {R.string.office, R.string.gaming, R.string.turbo, R.string.custom};
     private static final int[] PROFILE_PREFIX = {2, 1, 3, 4};
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable poller = this::poll;
     private ConnectionStore store;
+    private AppUpdates appUpdates;
     private LaptopApi api;
     private LaptopApi.Connection connection;
     private JSONObject state = new JSONObject();
@@ -65,21 +72,32 @@ public final class MainActivity extends ComponentActivity {
     private ScrollView scroll;
     private LinearLayout content, tabs;
     private TextView subtitle, statusView, actionView;
+    private Button languageButton, updateButton;
+    private AlertDialog powerDialog;
+    private final SharedPreferences.OnSharedPreferenceChangeListener updateListener = (preferences, key) -> renderAppUpdate();
     private final TextView[] readings = new TextView[6];
     private final TextView[] coolingReadings = new TextView[2];
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(new ScanContract(), scan -> {
         if (scan != null && scan.getContents() != null) showPairingCode(scan.getContents());
     });
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(AppLanguage.wrap(base));
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         store = new ConnectionStore(this);
-        if (saved != null) tab = saved.getInt("tab");
+        appUpdates = new AppUpdates(this);
+        if (saved != null) {
+            tab = saved.getInt("tab");
+            historyRange = saved.getInt("historyRange", historyRange);
+        }
         try {
             connection = store.load();
             if (connection != null) api = new LaptopApi(connection);
         } catch (Exception error) {
-            status = "Set up the connection again.";
+            status = getString(R.string.connection_reset);
         }
         LinearLayout root = column();
         root.setBackgroundColor(BACK);
@@ -99,15 +117,29 @@ public final class MainActivity extends ComponentActivity {
         header.setPadding(dp(20), dp(8), dp(12), dp(8));
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleBox = column();
-        titleBox.addView(label("Control Center", 24, TEXT, true));
+        titleBox.addView(label(getString(R.string.app_name), 24, TEXT, true));
         subtitle = label("Open Uniwill CC", 13, MUTED, false);
         titleBox.addView(subtitle);
         header.addView(titleBox, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(button("Connection", false, this::connectionDialog));
+        header.addView(button(getString(R.string.connection), false, this::connectionDialog));
+        languageButton = button(getString(R.string.language_short), false, this::languageDialog);
+        languageButton.setMinWidth(dp(48));
+        languageButton.setContentDescription(getString(R.string.language));
+        header.addView(languageButton);
         root.addView(header);
+        LinearLayout statusRow = row();
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(dp(20), 0, dp(14), 0);
         statusView = label("", 13, ACCENT, true);
-        statusView.setPadding(dp(20), 0, dp(20), dp(7));
-        root.addView(statusView, new LinearLayout.LayoutParams(-1, -2));
+        statusView.setPadding(0, 0, dp(8), 0);
+        statusRow.addView(statusView, weighted());
+        statusRow.addView(button(getString(R.string.app_settings), false, this::appSettingsDialog));
+        root.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+        updateButton = button("", true, this::openAppRelease);
+        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(-1, -2);
+        updateParams.setMargins(dp(16), 0, dp(16), dp(4));
+        root.addView(updateButton, updateParams);
+        renderAppUpdate();
         tabs = row();
         tabs.setPadding(dp(14), 0, dp(14), dp(8));
         root.addView(tabs);
@@ -128,11 +160,16 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        appUpdates.addListener(updateListener);
+        renderAppUpdate();
+        appUpdates.checkIfDue();
         schedule(0);
     }
 
     @Override protected void onStop() {
         foreground = false;
+        appUpdates.removeListener(updateListener);
+        if (powerDialog != null) powerDialog.dismiss();
         main.removeCallbacks(poller);
         super.onStop();
     }
@@ -146,19 +183,68 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putInt("tab", tab);
+        out.putInt("historyRange", historyRange);
         super.onSaveInstanceState(out);
+    }
+
+    private void languageDialog() {
+        if (pending) return;
+        int selected = AppLanguage.selected(this);
+        new AlertDialog.Builder(this).setTitle(R.string.language)
+                .setSingleChoiceItems(AppLanguage.NAMES, selected, (dialog, index) -> {
+                    dialog.dismiss();
+                    if (index != selected && !pending) {
+                        AppLanguage.select(this, index);
+                        recreate();
+                    }
+                }).setNegativeButton(R.string.cancel, null).show();
+    }
+
+    private void appSettingsDialog() {
+        LinearLayout fields = column();
+        fields.setPadding(dp(22), 0, dp(22), dp(8));
+        Switch updateSwitch = new Switch(this);
+        updateSwitch.setText(R.string.app_update_switch);
+        updateSwitch.setMinHeight(dp(48));
+        updateSwitch.setChecked(appUpdates.enabled());
+        updateSwitch.setOnCheckedChangeListener((view, checked) -> appUpdates.setEnabled(checked));
+        fields.addView(updateSwitch, new LinearLayout.LayoutParams(-1, -2));
+        fields.addView(label(getString(R.string.app_update_schedule), 14, MUTED, false));
+        TextView installed = label(getString(R.string.app_installed_version, appUpdates.installedVersion()), 14, TEXT, false);
+        installed.setPadding(0, dp(12), 0, 0);
+        fields.addView(installed);
+        new AlertDialog.Builder(this).setTitle(R.string.app_settings).setView(fields)
+                .setPositiveButton(R.string.ok, null).show();
+    }
+
+    private void renderAppUpdate() {
+        String tag = appUpdates.availableTag();
+        updateButton.setVisibility(tag.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!tag.isEmpty()) updateButton.setText(getString(R.string.app_update_available, tag));
+    }
+
+    private void openAppRelease() {
+        String tag = appUpdates.availableTag();
+        if (tag.isEmpty()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(appUpdates.releaseUrl(tag))));
+        } catch (ActivityNotFoundException error) {
+            showError(getString(R.string.app_update_no_browser));
+        }
     }
 
     private void showPairingCode(String contents) {
         if (pending) return;
         try {
             PairingCode pairing = PairingCode.parse(contents);
-            new AlertDialog.Builder(this).setTitle("Import connection settings?")
-                    .setMessage(pairing.address).setNegativeButton("Cancel", null)
-                    .setPositiveButton("Continue", (dialog, which) ->
-                            pair(pairing.address, pairing.token, pairing.fingerprint)).show();
+            new AlertDialog.Builder(this).setTitle(getString(R.string.import_connection))
+                    .setMessage(pairing.mac.isEmpty() ? pairing.address
+                            : getString(R.string.pairing_with_wake_mac, pairing.address, pairing.mac))
+                    .setNegativeButton(getString(R.string.cancel), null)
+                    .setPositiveButton(getString(R.string.continue_action), (dialog, which) ->
+                            pair(pairing)).show();
         } catch (IllegalArgumentException error) {
-            showError(error.getMessage());
+            showError(getString(R.string.invalid_qr));
         }
     }
 
@@ -206,9 +292,9 @@ public final class MainActivity extends ComponentActivity {
         if (pending) return;
         LinearLayout fields = column();
         fields.setPadding(dp(22), 0, dp(22), dp(8));
-        fields.addView(label("Enable external API and LAN access in Control Center → Settings → API.", 14, MUTED, false));
+        fields.addView(label(getString(R.string.connection_instructions), 14, MUTED, false));
         String savedIp = connection == null ? "" : java.net.URI.create(connection.address).getHost();
-        EditText ip = field("Laptop IPv4 address", savedIp,
+        EditText ip = field(getString(R.string.laptop_ip), savedIp,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         fields.addView(ip);
         RadioGroup protocols = new RadioGroup(this);
@@ -241,24 +327,25 @@ public final class MainActivity extends ComponentActivity {
         updatePreview.run();
         ScrollView form = new ScrollView(this);
         form.addView(fields);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Connect to your laptop")
-                .setView(form).setNegativeButton("Cancel", null).setPositiveButton("Continue", null);
-        if (connection != null) builder.setNeutralButton("Forget", (dialog, which) -> disconnect());
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(getString(R.string.connect_to_laptop))
+                .setView(form).setNegativeButton(getString(R.string.cancel), null).setPositiveButton(getString(R.string.continue_action), null);
+        if (connection != null) builder.setNeutralButton(getString(R.string.forget), (dialog, which) -> disconnect());
         AlertDialog dialog = builder.create();
         if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-            fields.addView(button("Scan pairing QR", false, () -> {
+            fields.addView(button(getString(R.string.scan_qr), false, () -> {
                 dialog.dismiss();
                 scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                        .setPrompt("Scan the Control Center pairing QR").setBeepEnabled(false));
+                        .setCaptureActivity(PairingScannerActivity.class)
+                        .setPrompt(getString(R.string.scan_qr_prompt)).setBeepEnabled(false));
             }));
         }
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 String address = manualAddress(ip.getText().toString(), https.isChecked());
                 dialog.dismiss();
-                pair(address, "", "");
+                pair(PairingCode.manual(address));
             } catch (IllegalArgumentException error) {
-                ip.setError(error.getMessage());
+                ip.setError(getString(R.string.invalid_ipv4));
             }
         }));
         dialog.show();
@@ -272,17 +359,18 @@ public final class MainActivity extends ComponentActivity {
                 ? connection.address : address;
     }
 
-    private void pair(String address, String key, String qrFingerprint) {
+    private void pair(PairingCode pairing) {
+        String address = pairing.address;
         if (!LaptopApi.https(address)) {
-            new AlertDialog.Builder(this).setTitle("Use unencrypted HTTP?")
-                    .setMessage("HTTP sends your API key and commands in plain text. Continue only on a trusted network.\n\n" + address)
-                    .setNegativeButton("Cancel", null).setPositiveButton("Use HTTP", (dialog, which) ->
-                            finishPairing(address, key, "")).show();
+            new AlertDialog.Builder(this).setTitle(getString(R.string.use_unencrypted_http))
+                    .setMessage(getString(R.string.http_warning, address))
+                    .setNegativeButton(getString(R.string.cancel), null).setPositiveButton(getString(R.string.use_http), (dialog, which) ->
+                            finishPairing(pairing, "")).show();
             return;
         }
         pending = true;
         schedule(0);
-        actionStatus = "Checking the laptop certificate…";
+        actionStatus = getString(R.string.checking_certificate);
         render();
         worker.execute(() -> {
             try {
@@ -290,22 +378,21 @@ public final class MainActivity extends ComponentActivity {
                 main.post(() -> {
                     if (destroyed) return;
                     endConnectionCheck("");
-                    if (!qrFingerprint.isEmpty() && !qrFingerprint.equals(fingerprint)) {
-                        showError("The certificate does not match this QR code. Generate a new code using the current fingerprint.");
+                    if (!pairing.fingerprint.isEmpty() && !pairing.fingerprint.equals(fingerprint)) {
+                        showError(getString(R.string.qr_certificate_mismatch));
                         return;
                     }
                     if (sameConnection(address, fingerprint)) {
-                        finishPairing(address, key, fingerprint);
+                        finishPairing(pairing, fingerprint);
                         return;
                     }
                     boolean changed = connection != null && connection.address.equals(address);
                     String grouped = fingerprint.substring(0, 32).replaceAll("(.{8})(?!$)", "$1 ") + "\n"
                             + fingerprint.substring(32).replaceAll("(.{8})(?!$)", "$1 ");
-                    new AlertDialog.Builder(this).setTitle(changed ? "Trust the new certificate?" : "Trust this certificate?")
-                            .setMessage(address + "\n\nSHA-256\n" + grouped
-                                    + "\n\nCompare it with the fingerprint in Control Center → Settings → API.")
-                            .setNegativeButton("Cancel", null).setPositiveButton("Trust certificate", (dialog, which) ->
-                                    finishPairing(address, key, fingerprint)).show();
+                    new AlertDialog.Builder(this).setTitle(changed ? getString(R.string.trust_new_certificate) : getString(R.string.trust_this_certificate))
+                            .setMessage(getString(R.string.certificate_details, address, grouped))
+                            .setNegativeButton(getString(R.string.cancel), null).setPositiveButton(getString(R.string.trust_certificate), (dialog, which) ->
+                                    finishPairing(pairing, fingerprint)).show();
                 });
             } catch (Exception error) {
                 main.post(() -> {
@@ -326,30 +413,31 @@ public final class MainActivity extends ComponentActivity {
         return connection != null && connection.address.equals(address) && connection.fingerprint.equals(fingerprint);
     }
 
-    private void finishPairing(String address, String providedKey, String fingerprint) {
-        String key = providedKey.isEmpty() && sameConnection(address, fingerprint) ? connection.token : providedKey;
+    private void finishPairing(PairingCode pairing, String fingerprint) {
+        String key = pairing.token.isEmpty() && sameConnection(pairing.address, fingerprint) ? connection.token : pairing.token;
         if (key.isEmpty()) {
-            keyDialog(address, fingerprint, "");
+            keyDialog(pairing, fingerprint, false);
         } else {
             try {
-                connect(new LaptopApi.Connection(address, key, fingerprint));
+                connect(pairing, fingerprint, key);
             } catch (Exception error) {
                 showError(explain(error));
             }
         }
     }
 
-    private void keyDialog(String address, String fingerprint, String error) {
+    private void keyDialog(PairingCode pairing, String fingerprint, boolean rejected) {
         LinearLayout fields = column();
         fields.setPadding(dp(22), 0, dp(22), dp(8));
-        fields.addView(label(error + "Get the external key from Control Center → Settings → API.", 14, MUTED, false));
-        EditText key = field("External API key (uwx_…)", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (rejected) fields.addView(label(getString(R.string.key_rejected), 14, AMBER, false));
+        fields.addView(label(getString(R.string.key_instructions), 14, MUTED, false));
+        EditText key = field(getString(R.string.external_key_hint), "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         fields.addView(key);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("External API key").setView(fields)
-                .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(getString(R.string.external_key)).setView(fields)
+                .setNegativeButton(getString(R.string.cancel), null).setPositiveButton(getString(R.string.connect_action), null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
-                connect(new LaptopApi.Connection(address, key.getText().toString(), fingerprint));
+                connect(pairing, fingerprint, key.getText().toString());
                 dialog.dismiss();
             } catch (Exception failure) {
                 key.setError(explain(failure));
@@ -359,21 +447,22 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void showError(String message) {
-        new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setMessage(message).setPositiveButton(getString(R.string.ok), null).show();
     }
 
-    private void connect(LaptopApi.Connection candidate) throws Exception {
+    private void connect(PairingCode pairing, String fingerprint, String key) throws Exception {
+        LaptopApi.Connection candidate = new LaptopApi.Connection(pairing.address, key, fingerprint);
         LaptopApi client = new LaptopApi(candidate);
         pending = true;
         schedule(0);
-        actionStatus = "Checking connection…";
+        actionStatus = getString(R.string.checking_connection);
         render();
         worker.execute(() -> {
             JSONObject initial = null;
             Exception failure = null;
             try {
                 initial = client.state();
-                store.save(candidate);
+                store.save(candidate, pairing.mac);
             } catch (Exception error) {
                 failure = error;
             }
@@ -395,14 +484,14 @@ public final class MainActivity extends ComponentActivity {
                     scroll.scrollTo(0, 0);
                     actionStatus = "";
                 } else {
-                    actionStatus = "Connection not saved. " + explain(result);
+                    actionStatus = getString(R.string.connection_not_saved, explain(result));
                 }
                 renderedSignature = null;
                 render();
                 schedule(0);
                 if (foreground && result instanceof LaptopApi.AccessException
                         && ((LaptopApi.AccessException) result).status == 401) {
-                    keyDialog(candidate.address, candidate.fingerprint, "The API key was rejected. ");
+                    keyDialog(pairing, fingerprint, true);
                 }
             });
         });
@@ -432,7 +521,7 @@ public final class MainActivity extends ComponentActivity {
         LaptopApi client = api;
         pending = true;
         schedule(0);
-        actionStatus = "Running command…";
+        actionStatus = getString(R.string.running_command);
         render();
         worker.execute(() -> {
             JSONObject response = null, updated = null;
@@ -460,7 +549,7 @@ public final class MainActivity extends ComponentActivity {
                     nextState = SystemClock.elapsedRealtime() + 6000;
                 }
                 actionStatus = result != null ? explain(result) : refresh == null
-                        ? "Command accepted." : "Command accepted. Device status will update after reconnecting.";
+                        ? getString(R.string.command_accepted) : getString(R.string.command_accepted_reconnect);
                 render();
                 if (result == null && display != null && foreground) display.show(reply);
                 schedule(0);
@@ -469,15 +558,142 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private String explain(Exception error) {
+        if (error instanceof LaptopApi.InvalidSettings) {
+            return getString(((LaptopApi.InvalidSettings) error).messageResource);
+        }
+        if (error instanceof LaptopApi.Problem) {
+            LaptopApi.Problem problem = (LaptopApi.Problem) error;
+            return getString(problem.messageResource, problem.arguments);
+        }
         if (error instanceof SSLException) {
-            return "HTTPS verification failed. Check the certificate and its expiry in Control Center.";
+            return getString(R.string.https_failed);
         }
         if (error instanceof SocketTimeoutException || error instanceof java.net.SocketException
                 || error instanceof UnknownHostException) {
-            return "Laptop unavailable. Check its address and network connection.";
+            return getString(R.string.laptop_unavailable);
         }
-        String detail = error.getMessage();
-        return detail == null || detail.isEmpty() ? "Could not reach Control Center." : detail;
+        return getString(R.string.control_center_unavailable);
+    }
+
+    private boolean canRestartLaptop() {
+        return canWrite() && connection != null && LaptopApi.https(connection.address)
+                && state.optBoolean("mobile_system_power");
+    }
+
+    private void powerControls() {
+        LinearLayout box = card(getString(R.string.laptop_power));
+        LinearLayout buttons = row();
+        box.addView(buttons);
+        String mac = store.wakeMac();
+        Button wake = button(getString(R.string.power_on), false, () -> confirmPower(false));
+        wake.setEnabled(!pending && !mac.isEmpty());
+        buttons.addView(wake, weighted());
+        Button restart = button(getString(R.string.restart_laptop), false, () -> confirmPower(true));
+        restart.setEnabled(canRestartLaptop());
+        buttons.addView(restart, weighted());
+
+        Button configure = button(getString(R.string.wake_settings), false, this::wakeSettings);
+        configure.setEnabled(!pending);
+        box.addView(configure, new LinearLayout.LayoutParams(-1, -2));
+        if (!state.optBoolean("mobile_system_power")) {
+            box.addView(label(getString(R.string.restart_setup), 13, MUTED, false));
+        }
+    }
+
+    private void wakeSettings() {
+        if (connection == null || pending) return;
+        LinearLayout fields = column();
+        fields.setPadding(dp(22), 0, dp(22), dp(8));
+        fields.addView(label(getString(R.string.wake_instructions), 14, MUTED, false));
+        EditText input = field(getString(R.string.wake_mac), store.wakeMac(),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        fields.addView(input);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.wake_settings).setView(fields)
+                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.save_action, null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                String text = input.getText().toString().trim();
+                store.saveWakeMac(text.isEmpty() ? "" : WakeOnLan.normalizeMac(text));
+                dialog.dismiss();
+                renderedSignature = null;
+                render();
+            } catch (IllegalArgumentException error) {
+                input.setError(getString(R.string.wake_invalid_mac));
+            }
+        }));
+        dialog.show();
+    }
+
+    private void confirmPower(boolean restart) {
+        if (powerDialog != null || pending || connection == null
+                || (restart ? !canRestartLaptop() : store.wakeMac().isEmpty())) return;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(restart ? R.string.confirm_restart : R.string.confirm_power_on)
+                .setMessage(restart ? R.string.restart_confirm_detail : R.string.wake_confirm_detail)
+                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.confirm, null).create();
+        powerDialog = dialog;
+        dialog.setOnShowListener(ignored -> {
+            Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            long deadline = SystemClock.elapsedRealtime() + 5000;
+            confirm.setEnabled(false);
+            confirm.setText(getString(R.string.confirm_countdown, 5));
+            CountDownTimer timer = new CountDownTimer(5000, 1000) {
+                @Override public void onTick(long millis) {
+                    confirm.setText(getString(R.string.confirm_countdown, (millis + 999) / 1000));
+                }
+
+                @Override public void onFinish() {
+                    confirm.setText(R.string.confirm);
+                    confirm.setEnabled(true);
+                }
+            };
+            dialog.setOnDismissListener(closed -> {
+                timer.cancel();
+                powerDialog = null;
+            });
+            confirm.setOnClickListener(view -> {
+                if (SystemClock.elapsedRealtime() < deadline || !foreground) return;
+                dialog.dismiss();
+                runPowerAction(restart);
+            });
+            timer.start();
+        });
+        dialog.show();
+    }
+
+    private void runPowerAction(boolean restart) {
+        if (!foreground || pending || connection == null || (restart && !canRestartLaptop())) return;
+        LaptopApi client = api;
+        String address = connection.address;
+        String mac = store.wakeMac();
+        if (!restart && mac.isEmpty()) return;
+        pending = true;
+        schedule(0);
+        actionStatus = getString(R.string.running_command);
+        render();
+        worker.execute(() -> {
+            Exception failure = null;
+            try {
+                if (restart) client.restartLaptop();
+                else WakeOnLan.send(this, address, mac);
+            } catch (Exception error) {
+                failure = error;
+            }
+            Exception result = failure;
+            main.post(() -> {
+                if (destroyed || client != api) return;
+                pending = false;
+                if (result == null && restart) {
+                    online = false;
+                    status = getString(R.string.restarting);
+                    nextState = 0;
+                }
+                actionStatus = result == null ? getString(restart ? R.string.restart_sent : R.string.wake_sent)
+                        : explain(result);
+                render();
+                schedule(result == null && restart ? 4000 : 0);
+            });
+        });
     }
 
     boolean canWrite() { return online && !pending; }
@@ -490,12 +706,14 @@ public final class MainActivity extends ComponentActivity {
         String device = platform.optString("display_name", platform.optString("project_name", "Open Uniwill CC"));
         subtitle.setText(device);
         statusView.setTextColor(online ? ACCENT : AMBER);
+        languageButton.setEnabled(!pending);
         statusView.setText(online ? (sample.isNull("ac")
-                ? "Online" : sample.optBoolean("ac") ? "Online · AC power" : "Online · Battery power")
-                : status.isEmpty() ? api == null ? "Connection not configured" : "Connecting…" : status);
+                ? getString(R.string.online) : sample.optBoolean("ac") ? getString(R.string.online_ac) : getString(R.string.online_battery))
+                : status.isEmpty() ? api == null ? getString(R.string.connection_not_configured) : getString(R.string.connecting) : status);
         actionView.setText(actionStatus);
         actionView.setVisibility(actionStatus.isEmpty() ? View.GONE : View.VISIBLE);
         String signature = tab + "|" + (api != null) + "|" + online + "|" + pending
+                + "|" + state.optBoolean("mobile_system_power")
                 + "|" + (tab == 0 ? profileSignature() + "|" + DeviceControls.coolingSignature(state)
                 : tab == 2 ? DeviceControls.signature(state) : "");
         if (!signature.equals(renderedSignature)) {
@@ -504,7 +722,7 @@ public final class MainActivity extends ComponentActivity {
             renderedSignature = signature;
             dashboardRevision++;
             tabs.removeAllViews();
-            String[] names = {"Overview", "History", "Controls"};
+            String[] names = {getString(R.string.overview), getString(R.string.history), getString(R.string.controls)};
             for (int i = 0; i < names.length; i++) {
                 int page = i;
                 Button item = button(names[i], tab == i, () -> { tab = page; render(); });
@@ -512,11 +730,12 @@ public final class MainActivity extends ComponentActivity {
                 tabs.addView(item, weighted());
             }
             content.removeAllViews();
+            if (tab == 0 && connection != null) powerControls();
             if (api == null || state.length() == 0) {
-                LinearLayout box = card("Your laptop");
-                box.addView(label("Connect to open-uniwill-cc over your local network to monitor sensors and switch profiles.",
+                LinearLayout box = card(getString(R.string.your_laptop));
+                box.addView(label(getString(R.string.welcome_connection),
                         16, MUTED, false));
-                box.addView(button("Set up connection", true, this::connectionDialog));
+                box.addView(button(getString(R.string.setup_connection), true, this::connectionDialog));
             } else if (tab == 0) {
                 overview();
             } else if (tab == 1) {
@@ -541,7 +760,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void overview() {
         java.util.Arrays.fill(coolingReadings, null);
-        LinearLayout profile = card("Mode and profile");
+        LinearLayout profile = card(getString(R.string.mode_and_profile));
         JSONObject power = obj(state, "power");
         JSONObject alternate = obj(state, "alt");
         if (alternate.length() > 0) {
@@ -551,7 +770,7 @@ public final class MainActivity extends ComponentActivity {
                 if (mode == null) continue;
                 int id = mode.optInt("index", -1);
                 if (id < 0) continue;
-                action(profile, mode.optString("id"), alternate.optInt("mode", -1) == id,
+                action(profile, alternateModeName(mode.optString("id")), alternate.optInt("mode", -1) == id,
                         () -> send("mode", json("mode", id))).setEnabled(canWrite() && alternate.optBoolean("writes"));
             }
         } else if (has("modes")) {
@@ -565,7 +784,7 @@ public final class MainActivity extends ComponentActivity {
                     grid = row();
                     profile.addView(grid);
                 }
-                Button item = action(grid, MODE_NAMES[mode], mode == current,
+                Button item = action(grid, getString(MODE_NAMES[mode]), mode == current,
                         () -> send("mode", json("mode", target)));
                 item.setLayoutParams(weighted());
                 if (mode == current) item.setEnabled(false);
@@ -576,7 +795,7 @@ public final class MainActivity extends ComponentActivity {
                 int slots = Math.min(10, obj(power, "slots").optInt(key, fallback));
                 int selected = obj(power, "profile_index").optInt(key, -1);
                 if (slots > 0) {
-                    profile.addView(label("Profiles", 13, MUTED, true));
+                    profile.addView(label(getString(R.string.profiles), 13, MUTED, true));
                     LinearLayout slotsRow = null;
                     for (int index = 0; index < slots; index++) {
                         if (index % 2 == 0) {
@@ -591,19 +810,19 @@ public final class MainActivity extends ComponentActivity {
                     }
                 }
                 if (!power.isNull("current_table")) {
-                    profile.addView(label("Fan curve  " + power.optString("current_table"), 13, MUTED, false));
+                    profile.addView(label(getString(R.string.fan_curve, power.optString("current_table")), 13, MUTED, false));
                 }
             }
         } else {
-            profile.addView(label("Mode switching is unavailable on this laptop.", 15, MUTED, false));
+            profile.addView(label(getString(R.string.modes_unavailable), 15, MUTED, false));
         }
         if (has("fan_boost")) {
             boolean boost = power.optBoolean("fan_boost");
-            action(profile, boost ? "Disable Fan Boost" : "Enable Fan Boost", boost,
+            action(profile, boost ? getString(R.string.disable_fan_boost) : getString(R.string.enable_fan_boost), boost,
                     () -> send("fanboost", json("on", !boost)));
         }
-        LinearLayout sensors = card("Live monitoring");
-        String[] titles = {"CPU", "GPU", "Fans", "Memory", "Battery", "Network"};
+        LinearLayout sensors = card(getString(R.string.live_monitoring));
+        String[] titles = {getString(R.string.cpu), getString(R.string.gpu), getString(R.string.fans), getString(R.string.memory), getString(R.string.battery), getString(R.string.network)};
         LinearLayout group = null;
         for (int i = 0; i < titles.length; i++) {
             if (i % 2 == 0) {
@@ -622,10 +841,22 @@ public final class MainActivity extends ComponentActivity {
 
     void coolingReading(int index, TextView view) { coolingReadings[index] = view; }
 
+    private String alternateModeName(String mode) {
+        switch (mode) {
+            case "quiet": return getString(R.string.clevo_office);
+            case "entertainment": return getString(R.string.clevo_balance);
+            case "powersave": return getString(R.string.clevo_power_saving);
+            case "performance": return getString(R.string.performance_mode);
+            case "office": return getString(R.string.office);
+            case "gaming": return getString(R.string.gaming);
+            default: return mode;
+        }
+    }
+
     private String profileLabel(int mode, int index) {
         JSONObject item = obj(obj(state, "profiles"), "Mode" + PROFILE_PREFIX[mode] + "_Profile" + (index + 1));
         String name = item.isNull("CustomizeName") ? "" : item.optString("CustomizeName").trim();
-        return mode == 3 && !name.isEmpty() && !name.matches("[0-9]+") ? name : "Profile " + (index + 1);
+        return mode == 3 && !name.isEmpty() && !name.matches("[0-9]+") ? name : getString(R.string.profile_number, index + 1);
     }
 
     private void updateReadings() {
@@ -633,47 +864,51 @@ public final class MainActivity extends ComponentActivity {
         JSONObject cpu = obj(sample, "cpu"), gpu = obj(sample, "gpu"), fan = obj(sample, "fans");
         JSONObject mem = obj(sample, "memory"), battery = obj(sample, "battery"), net = obj(sample, "net");
         readings[0].setText(getString(R.string.chip_readings, reading(cpu, "temp", " °C"), reading(cpu, "usage", "%"),
-                reading(cpu, "power_w", " W"), reading(cpu, "mhz", " MHz")));
+                reading(cpu, "power_w", getString(R.string.unit_watts)), reading(cpu, "mhz", getString(R.string.unit_megahertz))));
         readings[1].setText(getString(R.string.chip_readings, reading(gpu, "temp", " °C"), reading(gpu, "usage", "%"),
-                reading(gpu, "power_w", " W"), reading(gpu, "core_mhz", " MHz")));
-        readings[2].setText(getString(R.string.fan_readings, reading(fan, "cpu_rpm", " rpm"), reading(fan, "gpu_rpm", " rpm")));
+                reading(gpu, "power_w", getString(R.string.unit_watts)), reading(gpu, "core_mhz", getString(R.string.unit_megahertz))));
+        readings[2].setText(getString(R.string.fan_readings, reading(fan, "cpu_rpm", getString(R.string.unit_rpm)), reading(fan, "gpu_rpm", getString(R.string.unit_rpm))));
         readings[3].setText(getString(R.string.memory_readings, reading(mem, "usage", "%"), gib(mem, "used_mb"), gib(mem, "total_mb")));
         readings[4].setText(getString(R.string.battery_readings, reading(battery, "percent", "%"), reading(battery, "health", "%")));
-        readings[5].setText(getString(R.string.network_readings, reading(net, "down_kbs", " KB/s"), reading(net, "up_kbs", " KB/s")));
+        readings[5].setText(getString(R.string.network_readings, reading(net, "down_kbs", getString(R.string.unit_kilobytes_per_second)), reading(net, "up_kbs", getString(R.string.unit_kilobytes_per_second))));
         for (TextView item : readings) item.setTextColor(online ? TEXT : MUTED);
         JSONObject liquid = obj(state, "liquid"), flydigi = obj(state, "flydigi");
         if (coolingReadings[0] != null) {
             coolingReadings[0].setText(getString(R.string.liquid_readings, reading(liquid, "fan", "%"),
-                    reading(liquid, "pump", " V"), reading(liquid, "temp", " °C")));
+                    reading(liquid, "pump", getString(R.string.unit_volts)), reading(liquid, "temp", " °C")));
         }
         if (coolingReadings[1] != null) {
-            coolingReadings[1].setText(getString(R.string.flydigi_readings, reading(flydigi, "current_rpm", " rpm"),
-                    reading(flydigi, "target_rpm", " rpm")));
+            coolingReadings[1].setText(getString(R.string.flydigi_readings, reading(flydigi, "current_rpm", getString(R.string.unit_rpm)),
+                    reading(flydigi, "target_rpm", getString(R.string.unit_rpm))));
         }
     }
 
     private void history() {
-        LinearLayout box = card("Temperature history");
+        LinearLayout box = card(getString(R.string.temperature_history));
         LinearLayout ranges = row();
         box.addView(ranges);
         TextView hint = label("", 14, MUTED, false);
         HistoryChart chart = new HistoryChart(this);
         int[] times = {60, 300, 900, 3600, 86400};
-        String[] labels = {"1m", "5m", "15m", "1h", "24h"};
         for (int i = 0; i < times.length; i++) {
             int range = times[i];
-            ranges.addView(button(labels[i], historyRange == range, () -> {
+            ranges.addView(button(timeRange(this, range), historyRange == range, () -> {
                 historyRange = range;
                 renderedSignature = null;
                 render();
             }), weighted());
         }
         box.addView(chart, new LinearLayout.LayoutParams(-1, dp(205)));
-        box.addView(label("CPU", 14, ACCENT, true));
-        box.addView(label("GPU", 14, AMBER, true));
+        box.addView(label(getString(R.string.cpu), 14, ACCENT, true));
+        box.addView(label(getString(R.string.gpu), 14, AMBER, true));
         box.addView(hint);
-        box.addView(button("Refresh history", false, () -> fetchHistory(chart, hint)));
+        box.addView(button(getString(R.string.refresh_history), false, () -> fetchHistory(chart, hint)));
         fetchHistory(chart, hint);
+    }
+
+    static String timeRange(Context context, int seconds) {
+        return seconds >= 3600 ? context.getString(R.string.range_hours, seconds / 3600)
+                : context.getString(R.string.range_minutes, seconds / 60);
     }
 
     private void fetchHistory(HistoryChart chart, TextView hint) {
@@ -698,7 +933,7 @@ public final class MainActivity extends ComponentActivity {
                     hint.setText(explain(error));
                 } else {
                     boolean plotted = chart.update(result, range);
-                    hint.setText(plotted ? getString(R.string.history_samples, result.length()) : "No temperatures were recorded in this period.");
+                    hint.setText(plotted ? getString(R.string.history_samples, result.length()) : getString(R.string.no_temperature_history));
                 }
             });
         });
@@ -783,14 +1018,18 @@ public final class MainActivity extends ComponentActivity {
         return value == null ? new JSONObject() : value;
     }
 
-    static String reading(JSONObject root, String key, String units) {
+    private String reading(JSONObject root, String key, String units) {
         double number = root.optDouble(key);
-        return Double.isNaN(number) ? "—" : String.format(EN, number == Math.rint(number) ? "%.0f" : "%.1f", number) + units;
+        return Double.isNaN(number) ? "—" : String.format(locale(), number == Math.rint(number) ? "%.0f" : "%.1f", number) + units;
     }
 
-    private static String gib(JSONObject root, String key) {
+    private String gib(JSONObject root, String key) {
         double number = root.optDouble(key);
-        return Double.isNaN(number) ? "—" : String.format(EN, "%.1f", number / 1024);
+        return Double.isNaN(number) ? "—" : String.format(locale(), "%.1f", number / 1024);
+    }
+
+    private Locale locale() {
+        return getResources().getConfiguration().getLocales().get(0);
     }
 
     static JSONObject json(Object... entries) {

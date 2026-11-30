@@ -3,12 +3,17 @@ package app.uniwill.mobile;
 import org.json.JSONObject;
 
 final class PairingCode {
-    final String address, token, fingerprint;
+    final String address, token, fingerprint, mac;
 
-    private PairingCode(String address, String token, String fingerprint) {
+    private PairingCode(String address, String token, String fingerprint, String mac) {
         this.address = address;
         this.token = token;
         this.fingerprint = fingerprint;
+        this.mac = mac;
+    }
+
+    static PairingCode manual(String address) {
+        return new PairingCode(address, "", "", "");
     }
 
     static PairingCode parse(String contents) {
@@ -25,7 +30,14 @@ final class PairingCode {
                     || (!LaptopApi.https(address) && !fingerprint.isEmpty())) {
                 throw new IllegalArgumentException();
             }
-            return new PairingCode(address, token, fingerprint);
+            String mac = "";
+            if (!json.isNull("mac")) {
+                Object value = json.get("mac");
+                if (!(value instanceof String)) throw new IllegalArgumentException();
+                String text = ((String) value).trim();
+                if (!text.isEmpty()) mac = WakeOnLan.normalizeMac(text);
+            }
+            return new PairingCode(address, token, fingerprint, mac);
         } catch (Exception error) {
             throw new IllegalArgumentException("This QR code does not contain valid Control Center connection settings.");
         }
