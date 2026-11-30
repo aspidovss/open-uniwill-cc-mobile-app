@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Control Center</string>
+    <string name="chip_readings">%1$s  ·  %2$s\n%3$s  ·  %4$s</string>
+    <string name="fan_readings">CPU  %1$s\nGPU  %2$s</string>
+    <string name="memory_readings">%1$s\n%2$s / %3$s GB</string>
+    <string name="battery_readings">%1$s\nHealth  %2$s</string>
+    <string name="network_readings">↓  %1$s\n↑  %2$s</string>
+    <string name="https">HTTPS</string>
+    <string name="http">HTTP</string>
+    <string name="history_samples">Samples: %1$d</string>
+    <string name="liquid_readings">Fan %1$s · Pump %2$s · Coolant %3$s</string>
+    <string name="flydigi_readings">Speed %1$s · Target %2$s</string>
+    <string name="loading">Loading…</string>
+</resources>

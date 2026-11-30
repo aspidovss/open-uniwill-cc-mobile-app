@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control Center pairing QR</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 34rem; padding: 2rem 1rem; background: #111820; color: #ecf4f6; }
+  form { display: grid; gap: 0.8rem; padding: 1rem; border: 1px solid #304451; border-radius: 1rem; }
+  label { display: grid; gap: 0.3rem; }
+  input, select, button { font: inherit; padding: 0.55rem; border: 1px solid #496574; border-radius: 0.45rem; }
+  button { background: #78e1c0; color: #111820; cursor: pointer; font-weight: 650; }
+  .endpoint { display: grid; grid-template-columns: auto 1fr 6rem; gap: 0.5rem; }
+  input { width: 100%; box-sizing: border-box; }
+  p { line-height: 1.5; }
+  #status { min-height: 1.5rem; }
+  canvas { display: block; max-width: 100%; margin: 1rem auto; image-rendering: pixelated; }
+  [hidden] { display: none; }
+</style>
+<main>
+  <h1>Control Center pairing QR</h1>
+  <p>Use the network settings from Control Center → Settings → API. On Android, open Connection → Scan pairing QR.</p>
+  <form autocomplete="off">
+    <div class="endpoint">
+      <label>Protocol
+        <select id="protocol"><option value="https">HTTPS</option><option value="http">HTTP</option></select>
+      </label>
+      <label>Laptop IPv4 address
+        <input id="ip" placeholder="192.168.1.5" inputmode="decimal" required>
+      </label>
+      <label>LAN port
+        <input id="port" type="number" value="47322" min="1024" max="65535" required>
+      </label>
+    </div>
+    <label>External API key
+      <input id="token" type="password" placeholder="uwx_…" maxlength="128" required>
+    </label>
+    <label id="fingerprint-row">Certificate fingerprint (optional)
+      <input id="fingerprint" placeholder="SHA-256 from Control Center" maxlength="128">
+    </label>
+    <button>Generate pairing QR</button>
+  </form>
+  <p id="status" role="status"></p>
+  <canvas hidden aria-label="Control Center pairing QR code"></canvas>
+</main>
+<script src="qrcode.js"></script>
+<script>
+  const get = id => document.getElementById(id);
+  const form = document.querySelector("form");
+  const canvas = document.querySelector("canvas");
+  const status = get("status");
+
+  form.addEventListener("input", () => {
+    get("fingerprint-row").hidden = get("protocol").value === "http";
+    canvas.hidden = true;
+    status.textContent = "";
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    canvas.hidden = true;
+    const ip = get("ip").value.trim().split(".");
+    const protocol = get("protocol").value;
+    const token = get("token").value.trim();
+    const fingerprint = protocol === "https" ? get("fingerprint").value.replace(/[\s:]/g, "").toUpperCase() : "";
+    if (ip.length !== 4 || ip.some(part => !/^[0-9]{1,3}$/.test(part) || Number(part) > 255)) {
+      status.textContent = "Enter a valid IPv4 address.";
+      return;
+    }
+    if (!/^uwx_[A-Za-z0-9_-]+$/.test(token)) {
+      status.textContent = "Enter the external API key that starts with uwx_.";
+      return;
+    }
+    if (fingerprint && !/^[A-F0-9]{64}$/.test(fingerprint)) {
+      status.textContent = "The SHA-256 fingerprint must contain 64 hexadecimal digits.";
+      return;
+    }
+    const address = protocol + "://" + ip.map(Number).join(".") + ":" + get("port").valueAsNumber;
+    try {
+      const code = qrcode(0, "M");
+      code.addData(JSON.stringify({type: "open-uniwill-cc", version: 1, address, token, fingerprint}));
+      code.make();
+      const scale = 6;
+      const modules = code.getModuleCount();
+      canvas.width = canvas.height = (modules + 8) * scale;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "#000";
+      for (let row = 0; row < modules; row++) {
+        for (let col = 0; col < modules; col++) {
+          if (code.isDark(row, col)) context.fillRect((col + 4) * scale, (row + 4) * scale, scale, scale);
+        }
+      }
+      canvas.hidden = false;
+      status.textContent = "This QR contains your API key. Keep it private.";
+    } catch {
+      status.textContent = "Could not generate the code. Check that qrcode.js is next to this page.";
+    }
+  });
+</script>
+</html>
