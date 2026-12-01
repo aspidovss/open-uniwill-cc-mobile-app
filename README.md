@@ -4,7 +4,7 @@
 
 Control Center for Android is a native mobile client for [open-uniwill-cc](https://github.com/aspidovss/open-uniwill-cc). It connects to the laptop’s external API over the local network so you can monitor sensors, switch profiles, and control supported hardware from your phone.
 
-**Why? Because we can. Now your can control your laptop RGB light sit in toilet room.**
+**Why? Because we can. Now you can control your laptop's RGB lights while sitting on the toilet.**
 
 [Download the APK from GitHub Releases](https://github.com/aspidovss/open-uniwill-cc-mobile-app/releases/latest). Android 7.0 or later is required.
 
